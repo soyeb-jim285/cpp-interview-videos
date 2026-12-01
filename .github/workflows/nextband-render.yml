@@ -1,0 +1,52 @@
+name: nextband-render
+# Renders prebuilt HyperFrames projects (release "nb-pack", one <name>.tar.gz each; ids.txt lists them).
+# Voice is already baked into each project; this only renders + loudness-normalises.
+on:
+  push:
+    branches: [nextband-render]
+  workflow_dispatch:
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: m
+        run: echo "matrix=$(grep -v '^\s*$' ids.txt | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        id: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/hyperframes
+            ~/.npm
+          key: nb-hf-${{ runner.os }}-0.10.6
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Fetch project
+        env: { GH_TOKEN: "${{ github.token }}", ID: "${{ matrix.id }}" }
+        run: |
+          gh release download nb-pack -R "$GITHUB_REPOSITORY" -p "$ID.tar.gz"
+          mkdir proj && tar -xzf "$ID.tar.gz" -C proj
+      - name: Render
+        env: { ID: "${{ matrix.id }}" }
+        run: |
+          mkdir -p out
+          (cd proj && npx -y hyperframes@0.10.6 render -q delivery --no-browser-gpu -o "$GITHUB_WORKSPACE/out/raw.mp4" .)
+          ffmpeg -v error -y -i out/raw.mp4 -c:v copy -af loudnorm=I=-15:TP=-1.5 -c:a aac -b:a 192k "out/$ID.mp4"
+          rm out/raw.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.id }}
+          path: out/*.mp4
+          if-no-files-found: error
